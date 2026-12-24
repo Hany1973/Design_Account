@@ -126,21 +126,25 @@ function report(){
   const from=el("input"),to=el("input");from.type=to.type="date";
   const select=names=>{const s=el("select");["",...[...new Set(names.filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ar"))].forEach(n=>{const o=el("option","",n||"الكل");o.value=n;s.append(o)});return s};
   const client=select(items.map(x=>x.name)),company=select(items.flatMap(x=>(x.items||[]).map(l=>l.company)));
-  const out=el("div","wide"),info=el("p"),msg=el("p","due");let rows=[];
+  const section=select([]);["أوفست","ديجيتال","عميل خارجي"].forEach(n=>{const o=el("option","",n);o.value=n;section.append(o)});
+  const inSection=x=>!section.value||(section.value==="عميل خارجي"?x.kind==="external":x.kind==="press"&&x.type===section.value);
+  const out=el("div","wide"),info=el("p"),msg=el("p","due"),parts=el("p");let rows=[];
   const draw=()=>{
-    rows=sheetRows(items.filter(x=>(!from.value||x.date>=from.value)&&(!to.value||x.date<=to.value)&&(!client.value||x.name===client.value)),company.value);
+    rows=sheetRows(items.filter(x=>(!from.value||x.date>=from.value)&&(!to.value||x.date<=to.value)&&(!client.value||x.name===client.value)&&inSection(x)),company.value);
     const table=el("table");
     [HEAD,...rows].forEach((cells,i)=>{const tr=el("tr");cells.forEach(c=>tr.append(el(i?"td":"th","",c)));table.append(tr)});
     out.replaceChildren(table);
+    const price=company.value?9:10,part=f=>money(rows.filter(f).reduce((s,r)=>s+(+r[price]||0),0));
+    parts.textContent="أوفست: "+part(r=>r[6]==="المطبعة"&&r[7]==="أوفست")+" | ديجيتال: "+part(r=>r[6]==="المطبعة"&&r[7]==="ديجيتال")+" | عميل خارجي: "+part(r=>r[6]==="عميل خارجي");
     const sum=k=>rows.reduce((s,r)=>s+(+r[k]||0),0);
-    info.textContent=[from.value&&"من "+from.value,to.value&&"إلى "+to.value,client.value&&"العميل: "+client.value,company.value&&"الشركة: "+company.value].filter(Boolean).join("، ")+" | عدد البنود: "+rows.length+" | "+(company.value?"مجموع أسعار البنود: "+money(sum(9)):"إجمالي الحساب: "+money(sum(10))+"، الباقي: "+money(sum(12)));
+    info.textContent=[section.value&&"القسم: "+section.value,from.value&&"من "+from.value,to.value&&"إلى "+to.value,client.value&&"العميل: "+client.value,company.value&&"الشركة: "+company.value].filter(Boolean).join("، ")+" | عدد البنود: "+rows.length+" | "+(company.value?"مجموع أسعار البنود: "+money(sum(9)):"إجمالي الحساب: "+money(sum(10))+"، الباقي: "+money(sum(12)));
   };
-  [from,to,client,company].forEach(i=>i.onchange=draw);
-  const filters=el("div","row");filters.append(field("من تاريخ",from),field("إلى تاريخ",to),field("العميل",client),field("الشركة",company));
+  [from,to,client,company,section].forEach(i=>i.onchange=draw);
+  const filters=el("div","row");filters.append(field("القسم",section),field("من تاريخ",from),field("إلى تاريخ",to),field("العميل",client),field("الشركة",company));
   const bar=el("div","row");
   if(!window.claude)bar.append(btn("طباعة / حفظ PDF",()=>print()));
   bar.append(btn("Excel للتقرير",()=>saveExcel(rows,msg)),btn("إغلاق",close_));
-  $("stmt").replaceChildren(bar,el("h2","","تقرير قسم التصميم"),filters,info,out,msg);
+  $("stmt").replaceChildren(bar,el("h2","","تقرير قسم التصميم"),filters,info,parts,out,msg);
   draw();$("stmt").hidden=false;document.body.classList.add("stating");
 }
 $("report").onclick=report;
