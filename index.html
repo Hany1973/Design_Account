@@ -34,7 +34,9 @@ small,.mute{color:var(--mute)}.due{color:var(--due);font-weight:800}
 #stmt{position:fixed;inset:0;overflow:auto;background:#fff;color:#111;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 16px;z-index:5}
 #stmt table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}
 #stmt td,#stmt th{border:1px solid #999;padding:4px 6px;text-align:start}
-#stmt button{background:#fff;color:#111}
+#stmt button,#stmt input,#stmt select{background:#fff;color:#111}
+#stmt label{color:#444}
+.wide{overflow-x:auto}
 @media print{:root,body{background:#fff}body.stating main,body.stating .bar,#stmt .row{display:none!important}#stmt{position:static;padding:0}}
 </style>
 </head>
@@ -43,7 +45,7 @@ small,.mute{color:var(--mute)}.due{color:var(--due);font-weight:800}
 <main>
 <h1>حسابات قسم التصميم</h1>
 <p class="mute" id="status">جارٍ تحميل الحسابات…</p>
-<div class="row"><label>الشهر <input type="month" id="month"></label><button id="all">كل الشهور</button></div>
+<div class="row"><label>الشهر <input type="month" id="month"></label><button id="all">كل الشهور</button><button class="main" id="report">التقارير</button></div>
 <div class="grid" id="stats" style="margin-top:8px"></div>
 
 <h2 id="formTitle">إضافة شغل جديد</h2>
@@ -52,7 +54,7 @@ small,.mute{color:var(--mute)}.due{color:var(--due);font-weight:800}
 <label>الجهة<select id="kind"><option value="press">المطبعة</option><option value="external">عميل خارجي</option></select></label>
 <label>نوع الطباعة<select id="type"><option>أوفست</option><option>ديجيتال</option><option>تصميم فقط</option></select></label>
 <label id="clientLabel">قائمة العملاء<select id="clientList"></select></label>
-<label id="nameLabel">اسم الشغل / الأوردر<input id="name"></label>
+<label id="nameLabel">اسم العميل<input id="name"></label>
 <label id="phoneLabel">رقم واتساب العميل<input id="phone" type="tel" dir="ltr"></label>
 <label>التاريخ<input type="date" id="date"></label>
 <label>الحساب (ج.م)<input type="number" id="amount" min="0" inputmode="decimal"></label>
@@ -70,6 +72,7 @@ small,.mute{color:var(--mute)}.due{color:var(--due);font-weight:800}
 <p><input id="search" placeholder="ابحث بالاسم أو التفاصيل"></p>
 <div id="list"></div>
 <div class="row"><button id="export" hidden>تصدير إلى Excel</button><button id="backup" hidden>حفظ نسخة احتياطية</button><label id="restoreLabel" hidden>استرجاع نسخة<input type="file" id="restore" accept=".json"></label></div>
+<div id="gs" hidden><h2>الربط بجوجل شيتس</h2><div class="box"><div class="grid"><label>رابط Web App<input id="gsUrl" type="url" dir="ltr"></label><label>كلمة السر<input id="gsKey" type="password" dir="ltr"></label></div><div class="row" style="margin-top:8px"><button class="main" id="gsSave">حفظ الربط وإرسال الكل</button><span id="gsMsg"></span></div></div></div>
 </main>
 <div id="stmt" hidden></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -83,10 +86,69 @@ const paid=x=>x.kind==="external"?(x.payments||[]).reduce((s,p)=>s+p.v,0):0;
 const due=x=>x.kind==="external"?Math.max(0,x.amount-paid(x)):0;
 const desc=x=>(x.items||[]).map(l=>[l.service,l.company,l.job,l.size].filter(Boolean).join(" - ")).concat(x.desc||[]).filter(Boolean).join("، ");
 const norm=n=>n.replace(/[\u064B-\u065F\u0640\s]/g,"").replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي").toLowerCase();
-const clientNames=()=>[...new Set(items.filter(x=>x.kind==="external").map(x=>x.name))].sort((a,b)=>a.localeCompare(b,"ar"));
+const clientNames=()=>[...new Set(items.map(x=>x.name))].sort((a,b)=>a.localeCompare(b,"ar"));
 function oneOff(a,b){if(a===b||Math.abs(a.length-b.length)>1||Math.min(a.length,b.length)<3)return false;let i=0;while(a[i]===b[i])i++;return a.slice(i+1)===b.slice(i+1)||a.slice(i)===b.slice(i+1)||a.slice(i+1)===b.slice(i)}
 function fillClients(){const keep=$("clientList").value;$("clientList").replaceChildren(...["",...clientNames()].map(n=>{const o=el("option","",n||"عميل جديد (اكتب الاسم)");o.value=n;return o}));$("clientList").value=keep}
-let warned="";
+let warned="",dl=null,busy=false;
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+function queue(...ids){if(window.claude)return;write("gsPending",[...new Set([...read("gsPending",[]),...ids])]);sync()}
+async function sync(){
+  const cfg=read("gsCfg",null);if(window.claude||!cfg||busy)return;
+  const ids=read("gsPending",[]);if(!ids.length){$("gsMsg").textContent="الشيت محدّث";return}
+  busy=true;$("gsMsg").textContent="جارٍ الإرسال…";let ok=false;
+  try{
+    const orders=ids.map(id=>{const x=items.find(i=>i.id===id);return{id,rows:x?sheetRows([x]):[]}});
+    const res=await fetch(cfg.url,{method:"POST",body:JSON.stringify({key:cfg.key,orders})});
+    ok=(await res.text())==="ok";
+  }catch(e){}
+  busy=false;
+  if(ok){write("gsPending",read("gsPending",[]).filter(i=>!ids.includes(i)));sync()}
+  else $("gsMsg").textContent="لم يتم الإرسال، راجع الرابط وكلمة السر والإنترنت. هيتبعت في المحاولة الجاية.";
+}
+const HEAD=["اليوم","التاريخ","العميل","اسم الشركة","اسم العملية","المقاس","الجهة","نوع الطباعة","نوع البند","سعر البند","الحساب","المدفوع","الباقي"];
+function sheetRows(list,company=""){
+  return [...list].sort((a,b)=>a.date.localeCompare(b.date)).flatMap(x=>{
+    const all=x.items?.length?x.items:[{job:x.desc}],lines=company?all.filter(l=>l.company===company):all,full=lines.length===all.length,ext=x.kind==="external";
+    return lines.map((l,i)=>[new Date(x.date+"T12:00").toLocaleDateString("ar-EG",{weekday:"long"}),x.date,x.name,l.company||"",l.job||"",l.size||"",ext?"عميل خارجي":"المطبعة",x.type,l.service||"",l.price?+l.price:"",i||!full?"":x.amount,i||!full||!ext?"":paid(x),i||!full||!ext?"":due(x)]);
+  });
+}
+async function saveExcel(rows,msg){
+  if(!window.XLSX||!dl){msg.textContent="تعذر تجهيز ملف Excel، تأكد من الإنترنت";return}
+  const ws=XLSX.utils.aoa_to_sheet([HEAD,...rows]);
+  ws["!cols"]=[10,12,20,22,24,12,12,12,11,10,10,10,10].map(wch=>({wch}));ws["!autofilter"]={ref:ws["!ref"]};
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"الحسابات");wb.Workbook={Views:[{RTL:true}]};
+  try{await dl.save({filename:"design-accounts.xlsx",data:new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})])})}catch(e){msg.textContent="لم يتم حفظ الملف"}
+}
+function close_(){$("stmt").hidden=true;document.body.classList.remove("stating")}
+function report(){
+  const field=(t,node)=>{const l=el("label","",t);l.append(node);return l};
+  const from=el("input"),to=el("input");from.type=to.type="date";
+  const select=names=>{const s=el("select");["",...[...new Set(names.filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ar"))].forEach(n=>{const o=el("option","",n||"الكل");o.value=n;s.append(o)});return s};
+  const client=select(items.map(x=>x.name)),company=select(items.flatMap(x=>(x.items||[]).map(l=>l.company)));
+  const out=el("div","wide"),info=el("p"),msg=el("p","due");let rows=[];
+  const draw=()=>{
+    rows=sheetRows(items.filter(x=>(!from.value||x.date>=from.value)&&(!to.value||x.date<=to.value)&&(!client.value||x.name===client.value)),company.value);
+    const table=el("table");
+    [HEAD,...rows].forEach((cells,i)=>{const tr=el("tr");cells.forEach(c=>tr.append(el(i?"td":"th","",c)));table.append(tr)});
+    out.replaceChildren(table);
+    const sum=k=>rows.reduce((s,r)=>s+(+r[k]||0),0);
+    info.textContent=[from.value&&"من "+from.value,to.value&&"إلى "+to.value,client.value&&"العميل: "+client.value,company.value&&"الشركة: "+company.value].filter(Boolean).join("، ")+" | عدد البنود: "+rows.length+" | "+(company.value?"مجموع أسعار البنود: "+money(sum(9)):"إجمالي الحساب: "+money(sum(10))+"، الباقي: "+money(sum(12)));
+  };
+  [from,to,client,company].forEach(i=>i.onchange=draw);
+  const filters=el("div","row");filters.append(field("من تاريخ",from),field("إلى تاريخ",to),field("العميل",client),field("الشركة",company));
+  const bar=el("div","row");
+  if(!window.claude)bar.append(btn("طباعة / حفظ PDF",()=>print()));
+  bar.append(btn("Excel للتقرير",()=>saveExcel(rows,msg)),btn("إغلاق",close_));
+  $("stmt").replaceChildren(bar,el("h2","","تقرير قسم التصميم"),filters,info,out,msg);
+  draw();$("stmt").hidden=false;document.body.classList.add("stating");
+}
+$("report").onclick=report;
+$("gsSave").onclick=()=>{
+  const url=$("gsUrl").value.trim(),key=$("gsKey").value.trim();
+  if(!url.startsWith("https://script.google.com/")||!key){$("gsMsg").textContent="اكتب رابط script.google.com وكلمة السر";return}
+  write("gsCfg",{url,key});queue(...items.map(x=>x.id));
+};
 const FIELDS=[["company","اسم الشركة"],["job","اسم العملية"],["size","المقاس"],["price","السعر (اختياري)"]];
 function addLine(v={}){
   const row=el("div","line"),sel=el("select");
@@ -125,20 +187,20 @@ const btn=(text,fn)=>{const b=el("button","",text);b.onclick=fn;return b};
 async function put(x){
   try{
     if(col)await col.doc(x.id).set(x);
-    else{items=items.filter(i=>i.id!==x.id).concat(x);localStorage.setItem(KEY,JSON.stringify(items));render()}
+    else{items=items.filter(i=>i.id!==x.id).concat(x);localStorage.setItem(KEY,JSON.stringify(items));render();queue(x.id)}
     return true;
   }catch(e){$("err").textContent="لم يتم الحفظ، حاول مرة أخرى";return false}
 }
 async function remove(x){
   try{
     if(col)await col.doc(x.id).delete();
-    else{items=items.filter(i=>i.id!==x.id);localStorage.setItem(KEY,JSON.stringify(items));render()}
+    else{items=items.filter(i=>i.id!==x.id);localStorage.setItem(KEY,JSON.stringify(items));render();queue(x.id)}
   }catch(e){$("err").textContent="لم يتم الحذف"}
 }
 function kindChanged(){
   const ext=$("kind").value==="external";
-  $("paidLabel").hidden=!ext||!!editing;$("phoneLabel").hidden=!ext;$("clientLabel").hidden=!ext;
-  $("nameLabel").firstChild.textContent=ext?"اسم العميل":"اسم الشغل / الأوردر";
+  $("paidLabel").hidden=!ext||!!editing;$("phoneLabel").hidden=!ext;
+  $("nameLabel").firstChild.textContent="اسم العميل";
 }
 function reset(){
   editing=null;warned="";$("clientList").value="";["name","phone","amount","paid","err"].forEach(i=>{$(i).value="";if(i==="err")$(i).textContent=""});
@@ -153,7 +215,7 @@ $("save").onclick=async()=>{
   let name=$("name").value.trim().replace(/\s+/g," ");const amount=+$("amount").value,first=+$("paid").value;
   if(!name||!(amount>0)){$("err").textContent="اكتب الاسم والحساب";return}
   const kind=$("kind").value;
-  if(kind==="external"){
+  {
     const all=clientNames(),same=all.find(n=>norm(n)===norm(name)),near=all.find(n=>oneOff(norm(n),norm(name)));
     if(same)name=same;
     else if(near&&warned!==name){warned=name;$("err").textContent="يوجد عميل مشابه: "+near+". اختره من القائمة، أو اضغط حفظ مرة أخرى لإضافته كعميل جديد";return}
@@ -216,24 +278,16 @@ $("tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;filter=b.d
   }else{
     try{items=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
     ready=true;$("status").textContent="الحسابات محفوظة على هذا المتصفح فقط";render();
+    if(!window.claude){$("gs").hidden=false;const c=read("gsCfg",{});$("gsUrl").value=c.url||"";$("gsKey").value=c.key||"";sync()}
   }
-  let dl=null;try{dl=await window.claude?.use("downloads")}catch(e){}
+  try{dl=await window.claude?.use("downloads")}catch(e){}
   if(!window.claude)dl={save:async({filename,data})=>{const a=el("a");a.href=URL.createObjectURL(new Blob([data]));a.download=filename;a.click()}};
   if(dl){
     $("backup").hidden=$("restoreLabel").hidden=false;
     $("backup").onclick=()=>dl.save({filename:"design-accounts-backup.json",data:JSON.stringify(items)}).catch(()=>{});
     $("restore").onchange=async e=>{try{for(const x of JSON.parse(await e.target.files[0].text()))if(x.id&&x.name&&x.date)await put(x)}catch(err){$("err").textContent="ملف النسخة غير صالح"}e.target.value=""};
     $("export").hidden=false;
-    $("export").onclick=async()=>{
-      if(!window.XLSX){$("err").textContent="تعذر تحميل أداة Excel، تأكد من الإنترنت";return}
-      const head=["التاريخ","الجهة","العميل / الأوردر","نوع الطباعة","نوع البند","اسم الشركة","اسم العملية","المقاس","سعر البند","الحساب","المدفوع","الباقي"];
-      const rows=[...items].sort((a,b)=>a.date.localeCompare(b.date)).flatMap(x=>(x.items?.length?x.items:[{job:x.desc}]).map((l,i)=>{const ext=x.kind==="external";
-        return [x.date,ext?"عميل خارجي":"المطبعة",x.name,x.type,l.service||"",l.company||"",l.job||"",l.size||"",l.price?+l.price:"",i?"":x.amount,i||!ext?"":paid(x),i||!ext?"":due(x)]}));
-      const ws=XLSX.utils.aoa_to_sheet([head,...rows]);
-      ws["!cols"]=[12,12,22,12,11,22,24,12,11,10,10,10].map(wch=>({wch}));
-      const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"الحسابات");wb.Workbook={Views:[{RTL:true}]};
-      try{await dl.save({filename:"design-accounts.xlsx",data:new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})])})}catch(e){$("err").textContent="لم يتم حفظ الملف"}
-    };
+    $("export").onclick=()=>saveExcel(sheetRows(items),$("err"));
   }
 })();
 </script>
