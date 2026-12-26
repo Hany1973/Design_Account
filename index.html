@@ -33,6 +33,7 @@ small,.mute{color:var(--mute)}.due{color:var(--due);font-weight:800}
 .line{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;margin-bottom:8px}
 #stmt{position:fixed;inset:0;overflow:auto;background:#fff;color:#111;padding:calc(16px + env(safe-area-inset-top,0px)) 16px 16px;z-index:5}
 #stmt table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}
+#stmt .totals th{background:#ffe9a8;font-size:15px;white-space:nowrap}
 #stmt td,#stmt th{border:1px solid #999;padding:4px 6px;text-align:start}
 #stmt button,#stmt input,#stmt select{background:#fff;color:#111}
 #stmt label{color:#444}
@@ -115,8 +116,10 @@ function sheetRows(list,company=""){
 }
 async function saveExcel(rows,msg){
   if(!window.XLSX||!dl){msg.textContent="تعذر تجهيز ملف Excel، تأكد من الإنترنت";return}
-  const ws=XLSX.utils.aoa_to_sheet([HEAD,...rows]);
-  ws["!cols"]=[10,12,20,22,24,12,12,12,11,10,10,10,10].map(wch=>({wch}));ws["!autofilter"]={ref:ws["!ref"]};
+  const top=Array(10).fill("");top[0]="الإجمالي";
+  const ws=XLSX.utils.aoa_to_sheet([top,HEAD,...rows]);
+  [10,11,12].forEach(k=>{const c=XLSX.utils.encode_col(k);ws[c+"1"]={t:"n",v:rows.reduce((s,r)=>s+(+r[k]||0),0),f:"SUBTOTAL(9,"+c+"3:"+c+Math.max(3,rows.length+2)+")"}});
+  ws["!cols"]=[10,12,20,22,24,12,12,12,11,10,10,10,10].map(wch=>({wch}));ws["!autofilter"]={ref:"A2:M"+(rows.length+2)};
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"الحسابات");wb.Workbook={Views:[{RTL:true}]};
   try{await dl.save({filename:"design-accounts.xlsx",data:new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})])})}catch(e){msg.textContent="لم يتم حفظ الملف"}
 }
@@ -133,7 +136,9 @@ function report(){
     rows=sheetRows(items.filter(x=>(!from.value||x.date>=from.value)&&(!to.value||x.date<=to.value)&&(!client.value||x.name===client.value)&&inSection(x)),company.value);
     const table=el("table");
     [HEAD,...rows].forEach((cells,i)=>{const tr=el("tr");cells.forEach(c=>tr.append(el(i?"td":"th","",c)));table.append(tr)});
-    out.replaceChildren(table);
+    const top=el("tr","totals"),label=el("th","","الإجمالي");label.colSpan=10;top.append(label);
+    [10,11,12].forEach(k=>top.append(el("th","",money(rows.reduce((s,r)=>s+(+r[k]||0),0)))));
+    table.prepend(top);out.replaceChildren(table);
     const price=company.value?9:10,part=f=>money(rows.filter(f).reduce((s,r)=>s+(+r[price]||0),0));
     parts.textContent="أوفست: "+part(r=>r[6]==="المطبعة"&&r[7]==="أوفست")+" | ديجيتال: "+part(r=>r[6]==="المطبعة"&&r[7]==="ديجيتال")+" | عميل خارجي: "+part(r=>r[6]==="عميل خارجي");
     const sum=k=>rows.reduce((s,r)=>s+(+r[k]||0),0);
